@@ -11,7 +11,7 @@
   const byId = id => document.getElementById(id);
 
   /* ---------------- 状态与持久化 ---------------- */
-  let saved = { wrong: {}, stats: { total: 0, correct: 0 }, optPrev: {}, order: 'random' };
+  let saved = { wrong: {}, stats: { total: 0, correct: 0 }, optPrev: {}, order: 'random', mode: 'answer' };
   try {
     const raw = localStorage.getItem(LS_KEY);
     if (raw) saved = Object.assign(saved, JSON.parse(raw));
@@ -22,6 +22,7 @@
   saved.stats.total = saved.stats.total || 0;
   saved.stats.correct = saved.stats.correct || 0;
   saved.order = saved.order === 'seq' ? 'seq' : 'random';
+  saved.mode = saved.mode === 'review' ? 'review' : 'answer';
 
   const persist = () => {
     try { localStorage.setItem(LS_KEY, JSON.stringify(saved)); } catch (e) {}
@@ -33,7 +34,8 @@
     round: null,
     active: null,
     filter: '',
-    order: saved.order
+    order: saved.order,
+    mode: saved.mode
   };
 
   /* ---------------- 工具 ---------------- */
@@ -122,8 +124,9 @@
   /* 题目顺序：乱序（随机）或顺序（按卷别、题号） */
   const orderItems = items => {
     if (state.order === 'seq') {
+      const rank = { A: 0, B: 1, K: 2 };
       return items.slice().sort((a, b) =>
-        (a.paper === b.paper ? 0 : a.paper === 'A' ? -1 : 1) || (a.no - b.no));
+        ((rank[a.paper] ?? 3) - (rank[b.paper] ?? 3)) || (a.no - b.no));
     }
     return shuffle(items);
   };
@@ -287,6 +290,24 @@
     }
   }
 
+  /* 知识点手风琴：展开某一节时，自动收起其它知识点的小点详情（章节点保持不动） */
+  const topicIds = (() => {
+    const set = new Set();
+    KB.forEach(ch => ch.topics.forEach(t => set.add(t.id)));
+    return set;
+  })();
+
+  function otherTopicsOpen(keepId) {
+    for (const id of topicIds) if (id !== keepId && isOpen(id)) return true;
+    return false;
+  }
+
+  function closeOtherTopics(keepId) {
+    topicIds.forEach(id => {
+      if (id !== keepId && isOpen(id)) setOpen(id, false);
+    });
+  }
+
   function setActive(id) {
     document.querySelectorAll('.node-row.is-active').forEach(r => r.classList.remove('is-active'));
     document.querySelectorAll('.node.is-current').forEach(n => n.classList.remove('is-current'));
@@ -356,6 +377,7 @@
   function openTopic(id, scroll, noForce) {
     const ch = KB.find(c => c.topics.some(t => t.id === id));
     if (ch) setOpen(ch.id, true);
+    closeOtherTopics(id);
     if (!noForce) setOpen(id, true);
     const opened = isOpen(id);
     state.active = id;
@@ -375,7 +397,10 @@
     if (!q) {
       if (!searchSnapshot) return;
       buildTree();
-      Object.keys(searchSnapshot).forEach(k => setOpen(k, searchSnapshot[k]));
+      /* 章节点按原样恢复；知识点面板遵循手风琴规则，只保留当前这一节 */
+      Object.keys(searchSnapshot).forEach(k => {
+        if (!topicIds.has(k)) setOpen(k, searchSnapshot[k]);
+      });
       searchSnapshot = null;
       if (state.active) {
         const ch = KB.find(c => c.topics.some(t => t.id === state.active));
@@ -432,7 +457,9 @@
       const tpRow = e.target.closest('.tp-row');
       if (tpRow) {
         const id = tpRow.dataset.topic;
-        setOpen(id, !isOpen(id));
+        /* 手风琴：只有它一个开着时再点才收起；否则展开它并收起其余知识点 */
+        if (isOpen(id) && !otherTopicsOpen(id)) setOpen(id, false);
+        else { setOpen(id, true); closeOtherTopics(id); }
         openTopic(id, false, true);
         return;
       }
@@ -483,8 +510,10 @@
   /* ============================================================
      二、刷题
      ============================================================ */
-  const PREFIX = { A: 'A 卷', B: 'B 卷' };
-  const TYPE_NAME = { choice: '选择题', fill: '填空题', calc: '计算题' };
+  const PREFIX = { A: 'A 卷', B: 'B 卷', K: '课件' };
+  const TYPE_NAME = { choice: '选择题', fill: '填空题', calc: '计算题', demo: '课件例题' };
+  /* 题源标签：试卷用“A 卷 · 第 1 题”，课件用“课件 · 第2章 例1” */
+  const srcLabel = q => (PREFIX[q.paper] || '') + ' · ' + (q.src || ('第 ' + q.no + ' 题'));
 
   const poolOf = mod => QUIZ.filter(q => q.type === mod);
 
@@ -496,7 +525,8 @@
     state.round = {
       mod, items, pool: source, idx: 0, answered: false, correct: 0, wrong: 0,
       isWrongPractice: !!isWrongPractice, label: label || '',
-      input: '', picked: null, isCorrect: null, showAns: false, orders: {}
+      review: state.mode === 'review',
+      input: '', picked: null, isCorrect: null, showAns: false, orders: {}, res: {}
     };
     document.querySelectorAll('.mod').forEach(b => b.classList.toggle('is-active', b.dataset.mod === mod));
     setView('quiz');
@@ -506,6 +536,14 @@
   function paintMeta() {
     const r = state.round;
     if (!r) return;
+    if (r.review) {
+      const pos = Math.min(r.idx + 1, r.items.length);
+      byId('quizMeta').innerHTML =
+        '<div><b>' + pos + '/' + r.items.length + '</b>过题</div>' +
+        '<div class="meta-hint">答案已展开 · 空格回看 · 不计入统计</div>';
+      byId('progressBar').style.width = pos / r.items.length * 100 + '%';
+      return;
+    }
     byId('quizMeta').innerHTML =
       '<div><b>' + Math.min(r.idx + 1, r.items.length) + '/' + r.items.length + '</b>' + (r.label || TYPE_NAME[r.mod]) + '</div>' +
       '<div><b style="color:var(--ok)">' + r.correct + '</b>答对</div>' +
@@ -519,11 +557,15 @@
     const card = byId('quizCard');
     if (!r) return;
     if (r.idx >= r.items.length) return renderSummary();
+    if (r.idx < 0) r.idx = 0;
 
     const q = r.items[r.idx];
+    const reveal = !!r.review;
+
     const tags = '<div class="q-tags">' +
-      '<span class="chip paper">' + PREFIX[q.paper] + ' · 第 ' + q.no + ' 题</span>' +
+      '<span class="chip paper">' + srcLabel(q) + '</span>' +
       '<span class="chip type">' + TYPE_NAME[q.type] + '</span>' +
+      (reveal ? '<span class="chip mode-rev">答案已展开</span>' : '') +
       (q.kp || []).slice(0, 2).map(k => '<span class="chip">' + esc(topicTitle(k)) + '</span>').join('') +
       '</div>';
 
@@ -537,32 +579,36 @@
       const order = r.orders[q.id];
       body = '<div class="opts">' + order.map((orig, di) => {
         let cls = 'opt';
-        if (r.answered) {
-          if (orig === q.ans) cls += ' correct';
-          else if (di === r.picked) cls += ' wrong';
-        }
-        return '<button class="' + cls + '" data-i="' + di + '"' + (r.answered ? ' disabled' : '') + '>' +
-          '<span class="key">' + 'ABCD'[di] + '</span><span>' + esc(q.opts[orig]) + '</span></button>';
+        const shown = reveal || r.answered;                 // 是否已标出答案
+        if (shown && orig === q.ans) cls += ' correct';
+        else if (!reveal && r.answered && di === r.picked) cls += ' wrong';
+        const mark = (shown && orig === q.ans) ? '<span class="tag-ok">答案</span>' : '';
+        return '<button class="' + cls + '" data-i="' + di + '"' + (shown ? ' disabled' : '') + '>' +
+          '<span class="key">' + 'ABCD'[di] + '</span><span>' + esc(q.opts[orig]) + '</span>' + mark + '</button>';
       }).join('') + '</div>';
     } else if (q.type === 'fill') {
-      body = '<div class="fillrow">' +
-        '<input id="fillInput" type="text" placeholder="输入答案后回车或点提交" ' +
-        'autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ' +
-        'value="' + esc(r.answered ? (r.input || '') : '') + '"' + (r.answered ? ' disabled' : '') + '>' +
-        (r.answered ? '' : '<button class="btn primary" id="fillSubmit">提交</button>') +
-        '</div><p class="hintline">大小写、空格、全半角不影响判定；同义写法按题库中已收录的为准。</p>';
+      body = reveal
+        ? answerCard('答案', '<b>' + esc(ansMain(q)) + '</b>' + aliasHTML(q))
+        : '<div class="fillrow">' +
+          '<input id="fillInput" type="text" placeholder="输入答案后回车或点提交" ' +
+          'autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ' +
+          'value="' + esc(r.answered ? (r.input || '') : '') + '"' + (r.answered ? ' disabled' : '') + '>' +
+          (r.answered ? '' : '<button class="btn primary" id="fillSubmit">提交</button>') +
+          '</div><p class="hintline">大小写、空格、全半角不影响判定；同义写法按题库中已收录的为准。</p>';
     } else {
-      body = (r.showAns
+      body = (reveal || r.showAns)
         ? '<div class="calc-answer">' + esc(q.ans) + '</div>' +
-          (r.answered ? '' :
+          (reveal || r.answered ? '' :
             '<div class="selfcheck">' +
             '<button class="btn" data-self="1">我写对了</button>' +
             '<button class="btn ghost" data-self="0">我写错了</button></div>')
         : '<div class="fillrow"><button class="btn primary" id="showAnsBtn">显示参考答案</button></div>' +
-          '<p class="hintline">计算题请先在纸上完成过程，再对照答案自评。</p>');
+          '<p class="hintline">计算题请先在纸上完成过程，再对照答案自评。</p>';
     }
 
-    card.innerHTML = tags + stem + body + (r.answered ? feedbackHTML(q) : '');
+    card.classList.toggle('is-review', reveal);
+    card.innerHTML = tags + stem + body +
+      (reveal ? reviewHTML(q) : (r.answered ? feedbackHTML(q) : ''));
     document.querySelectorAll('.mod').forEach(b => b.classList.toggle('is-active', b.dataset.mod === q.type));
     if (anim) {
       card.classList.remove('swap');
@@ -570,7 +616,7 @@
       card.classList.add('swap');
     }
 
-    if (!r.answered) {
+    if (!reveal && !r.answered) {
       if (q.type === 'choice') {
         card.querySelectorAll('.opt').forEach(b => b.onclick = () => answerChoice(+b.dataset.i));
       } else if (q.type === 'fill') {
@@ -590,9 +636,49 @@
         card.querySelectorAll('[data-self]').forEach(b => b.onclick = () => answerCalc(b.dataset.self === '1'));
       }
     }
-    byId('nextBtn').disabled = !r.answered;
-    byId('nextBtn').innerHTML = (r.idx + 1 >= r.items.length ? '看结果' : '下一题') + ' <kbd>Enter</kbd>';
+
+    const prev = byId('prevBtn');
+    if (prev) {
+      prev.hidden = false;
+      prev.disabled = r.idx === 0;
+      prev.innerHTML = '上一题 <kbd>Space</kbd>';
+      prev.onclick = prevQuestion;
+    }
+    byId('nextBtn').disabled = reveal ? false : !r.answered;
+    byId('nextBtn').innerHTML = (r.idx + 1 >= r.items.length
+      ? (reveal ? '过完了' : '看结果') : '下一题') + ' <kbd>Enter</kbd>';
     paintMeta();
+  }
+
+  const ansList = q => [].concat(q.ans || [], q.accept || [])
+    .filter((v, i, a) => v && a.indexOf(v) === i);
+  const ansMain = q => ansList(q)[0] || '';
+  const ansAlias = q => {
+    const seen = new Set([norm(ansMain(q))]);
+    const out = [];
+    for (const v of ansList(q).slice(1)) {
+      const k = norm(v);
+      if (!k || seen.has(k)) continue;
+      seen.add(k); out.push(v);
+      if (out.length >= 3) break;
+    }
+    return out;
+  };
+  const aliasHTML = q => {
+    const a = ansAlias(q);
+    return a.length ? '<span class="ra-alt">也可答：' + esc(a.join('、')) + '</span>' : '';
+  };
+
+  const answerCard = (label, val) =>
+    '<div class="rev-ans"><span class="ra-label">' + label + '</span>' +
+    '<span class="ra-val">' + val + '</span></div>';
+
+  function reviewHTML(q) {
+    return '<div class="feedback review">' +
+      (q.exp ? '<p class="fb-exp">' + q.exp + '</p>' : '') +
+      '<div class="fb-kp"><em>知识点</em>' + (q.kp || []).map(k =>
+        '<span class="kp-chip" data-kp="' + k + '">' + esc(topicTitle(k)) + '</span>').join('') + '</div>' +
+      '</div>';
   }
 
   function feedbackHTML(q) {
@@ -603,7 +689,10 @@
       const order = r.orders[q.id] || q.opts.map((_, k) => k);
       ans = '<b>' + 'ABCD'[order.indexOf(q.ans)] + '</b>　' + esc(q.opts[q.ans]);
     }
-    else if (q.type === 'fill') ans = '<b>' + esc([].concat(q.ans, q.accept || []).filter((v, i, a) => a.indexOf(v) === i).slice(0, 2).join(' / ')) + '</b>';
+    else if (q.type === 'fill') {
+      ans = '<b>' + esc(ansMain(q)) + '</b>' +
+        (ansAlias(q).length ? '<span class="ra-alt">也可答：' + esc(ansAlias(q).join('、')) + '</span>' : '');
+    }
     else ans = '见上方参考答案';
 
     return '<div class="feedback">' +
@@ -617,6 +706,29 @@
       '<div class="fb-kp"><em>知识点</em>' + (q.kp || []).map(k =>
         '<span class="kp-chip" data-kp="' + k + '">' + esc(topicTitle(k)) + '</span>').join('') + '</div>' +
       '</div>';
+  }
+
+  /* 记住每道题的作答与展开状态：过题翻页后再切回答题，原有对错不会丢 */
+  function saveAnswerState() {
+    const r = state.round;
+    const q = r && r.items[r.idx];
+    if (!q) return;
+    if (!r.answered && !r.showAns) return;
+    r.res[q.id] = Object.assign(r.res[q.id] || {}, {
+      answered: r.answered, picked: r.picked, input: r.input,
+      isCorrect: r.isCorrect, showAns: r.showAns
+    });
+  }
+
+  function loadAnswerState() {
+    const r = state.round;
+    const q = r && r.items[r.idx];
+    const s = (q && r.res[q.id]) || null;
+    r.answered = !!(s && s.answered);
+    r.picked = s ? s.picked : null;
+    r.input = s ? (s.input || '') : '';
+    r.isCorrect = s ? s.isCorrect : null;
+    r.showAns = s ? !!s.showAns : false;
   }
 
   function recordResult(q, ok) {
@@ -633,6 +745,10 @@
     } else if (saved.wrong[q.id]) {
       delete saved.wrong[q.id];
     }
+    r.res[q.id] = {
+      answered: true, picked: r.picked, input: r.input,
+      isCorrect: ok, showAns: r.showAns
+    };
     persist(); paintStats();
     renderQuestion(true);
   }
@@ -666,6 +782,26 @@
     const total = r.items.length;
     const rate = total ? Math.round(r.correct / total * 100) : 0;
     const card = byId('quizCard');
+    if (r.review) {
+      card.innerHTML =
+        '<div class="summary">' +
+        '<div class="s-kicker">过题结束</div>' +
+        '<h2>已过完 ' + total + ' 题</h2>' +
+        '<p>答案都看过一遍了？切回答题模式自测，或者去错题本重点突破。</p>' +
+        '<div class="s-actions"><button class="btn primary" id="againBtn">再过一轮</button>' +
+        '<button class="btn ghost" id="toAnswerBtn">切到答题</button></div></div>';
+      card.classList.remove('swap');
+      void card.offsetWidth;
+      card.classList.add('swap');
+      byId('nextBtn').disabled = true;
+      byId('nextBtn').textContent = '已过完';
+      byId('prevBtn').hidden = true;
+      byId('progressBar').style.width = '100%';
+      paintMeta();
+      byId('againBtn').onclick = () => startRound(r.mod, r.pool, r.isWrongPractice, r.label);
+      byId('toAnswerBtn').onclick = () => setMode('answer');
+      return;
+    }
     card.innerHTML =
       '<div class="summary">' +
       '<div class="s-kicker">本轮结束</div>' +
@@ -680,6 +816,7 @@
     card.classList.add('swap');
     byId('nextBtn').disabled = true;
     byId('nextBtn').textContent = '本轮已完成';
+    byId('prevBtn').hidden = true;
     byId('progressBar').style.width = '100%';
     paintMeta();
     byId('againBtn').onclick = () => {
@@ -694,8 +831,33 @@
 
   function nextQuestion() {
     const r = state.round;
-    if (!r || !r.answered) return;
-    r.idx++; r.answered = false; r.picked = null; r.input = ''; r.isCorrect = null; r.showAns = false;
+    if (!r) return;
+    if (!r.review && !r.answered) return;
+    saveAnswerState();
+    r.idx++;
+    loadAnswerState();
+    renderQuestion(true);
+  }
+
+  function prevQuestion() {
+    const r = state.round;
+    if (!r || r.idx === 0) return;
+    saveAnswerState();
+    r.idx--;
+    loadAnswerState();
+    renderQuestion(true);
+  }
+
+  /* 答题 / 过题 切换：保留当前题号与题池，只换呈现方式 */
+  function setMode(m) {
+    state.mode = m === 'review' ? 'review' : 'answer';
+    saved.mode = state.mode;
+    persist();
+    paintMode();
+    const r = state.round;
+    if (!r) return startRound(state.mod);
+    if (r.idx >= r.items.length) return startRound(r.mod, r.pool, r.isWrongPractice, r.label);
+    r.review = state.mode === 'review';
     renderQuestion(true);
   }
 
@@ -713,6 +875,10 @@
       if (r && r.pool) return startRound(r.mod, r.pool, false, r.label);
       startRound(state.mod);
     };
+
+    document.querySelectorAll('#modeToggle .mt').forEach(b => {
+      b.onclick = () => setMode(b.dataset.mode);
+    });
 
     document.querySelectorAll('#orderToggle .ot').forEach(b => {
       b.onclick = () => {
@@ -733,12 +899,18 @@
       if (state.view !== 'quiz' || !state.round) return;
       if (e.target && e.target.tagName === 'INPUT') return;
       const r = state.round;
+      const isSpace = e.key === ' ' || e.code === 'Space';
+      if (isSpace) e.preventDefault();     // 刷题页里空格不滚页、不激活当前焦点按钮
       if (!r || r.idx >= r.items.length) return;
-      if (e.key === 'Enter') {
-        if (r.answered) { e.preventDefault(); nextQuestion(); }
+      if (e.key === 'Enter' || e.key === 'ArrowRight') {
+        if (r.review || r.answered) { e.preventDefault(); nextQuestion(); }
         return;
       }
-      if (r.answered || r.items[r.idx].type !== 'choice') return;
+      if (e.key === 'ArrowLeft' || isSpace) {
+        prevQuestion();
+        return;
+      }
+      if (r.review || r.answered || r.items[r.idx].type !== 'choice') return;
       const k = e.key.toUpperCase();
       const idx = 'ABCD'.indexOf(k);
       if (idx > -1 && idx < r.items[r.idx].opts.length) answerChoice(idx);
@@ -761,10 +933,11 @@
 
   function paintWrong() {
     const list = wrongItems();
-    const c = { choice: 0, fill: 0, calc: 0 };
+    const c = { choice: 0, fill: 0, calc: 0, demo: 0 };
     list.forEach(x => c[x.item.type]++);
     byId('wrongSummary').textContent = list.length
-      ? '共 ' + list.length + ' 题 · 选择 ' + c.choice + ' · 填空 ' + c.fill + ' · 计算 ' + c.calc + '（答对一次即移出）'
+      ? '共 ' + list.length + ' 题 · 选择 ' + c.choice + ' · 填空 ' + c.fill + ' · 计算 ' + c.calc +
+        (c.demo ? ' · 课件 ' + c.demo : '') + '（答对一次即移出）'
       : '还没有错题，去刷题页练几组吧';
     byId('practiceWrong').disabled = !list.length;
 
@@ -779,7 +952,7 @@
         '<div class="wi-main">' +
           '<div class="wi-q">' + esc(stem) + '</div>' +
           '<div class="wi-meta">' +
-            '<span class="chip paper">' + PREFIX[q.paper] + ' 第' + q.no + '题</span>' +
+            '<span class="chip paper">' + srcLabel(q) + '</span>' +
             '<span class="chip type">' + TYPE_NAME[q.type] + '</span>' +
             (q.kp || []).map(k => '<span class="kp-chip" data-kp="' + k + '">' + esc(topicTitle(k)) + '</span>').join('') +
             '<span class="wi-count">错 ' + x.rec.n + ' 次</span>' +
@@ -810,6 +983,11 @@
     };
   }
 
+  function paintMode() {
+    document.querySelectorAll('#modeToggle .mt').forEach(b =>
+      b.classList.toggle('is-active', b.dataset.mode === state.mode));
+  }
+
   function paintOrder() {
     document.querySelectorAll('#orderToggle .ot').forEach(b =>
       b.classList.toggle('is-active', b.dataset.order === state.order));
@@ -821,7 +999,9 @@
     byId('cnt-choice').textContent = QUIZ.filter(q => q.type === 'choice').length;
     byId('cnt-fill').textContent = QUIZ.filter(q => q.type === 'fill').length;
     byId('cnt-calc').textContent = QUIZ.filter(q => q.type === 'calc').length;
+    byId('cnt-demo').textContent = QUIZ.filter(q => q.type === 'demo').length;
     bindTree(); bindQuiz(); bindWrong();
+    paintMode();
     paintOrder();
     buildTree();
     // 首屏只展开第一章，其余折叠

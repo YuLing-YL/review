@@ -50,6 +50,11 @@
         <button class="mod is-active" data-mod="choice">选择题<span id="cnt-choice"></span></button>
         <button class="mod" data-mod="fill">填空题<span id="cnt-fill"></span></button>
         <button class="mod" data-mod="calc">计算题<span id="cnt-calc"></span></button>
+        <button class="mod" data-mod="demo">课件例题<span id="cnt-demo"></span></button>
+      </div>
+      <div class="mode-toggle" id="modeToggle" role="group" aria-label="练习模式">
+        <button class="mt is-active" data-mode="answer">答题</button>
+        <button class="mt" data-mode="review">过题</button>
       </div>
       <div class="order-toggle" id="orderToggle" role="group" aria-label="题目顺序">
         <button class="ot is-active" data-order="random">乱序</button>
@@ -60,6 +65,7 @@
     <div class="progress"><i id="progressBar" style="width:0%"></i></div>
     <div class="quiz-card" id="quizCard"></div>
     <div class="quiz-foot">
+      <button class="btn ghost" id="prevBtn" hidden>上一题</button>
       <button class="btn ghost" id="restartBtn">重新开始</button>
       <button class="btn primary" id="nextBtn" disabled>下一题 <kbd>Enter</kbd></button>
     </div>
@@ -96,6 +102,8 @@
 <!-- 题库：两套单元测试卷 -->
 <script src="js/quiz-a.js"></script>
 <script src="js/quiz-b.js"></script>
+<!-- 题库：课件例题（与试卷分开） -->
+<script src="js/quiz-k.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
